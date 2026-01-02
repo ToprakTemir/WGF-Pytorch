@@ -39,7 +39,6 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         while self.itr < self.n_train_itr:
             # (Topragin kodunda eval mode muhabbetleri var burada, simdilik pas gectim)
             
-            
             # ==========================
             # 1. Collect data
             # ==========================
@@ -67,15 +66,21 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                     flat_prev_obs = prev_obs_venv['state'].reshape(self.n_envs, -1)
                     
                     cond = {"state": torch.from_numpy(prev_obs_venv["state"]).float().to(self.device)}
+                    # This should invoke the forward of VPGDiffusion
                     samples = self.model(cond=cond,
                         #deterministic=eval_mode,
                         return_chain=True,
                     )
                     output_venv = (samples.trajectories.cpu().numpy())  # n_env x horizon x act
                     chains_venv = (samples.chains.cpu().numpy())  # n_env x denoising x horizon x act
-                action_venv = output_venv[:, : self.act_steps]
+                action_venv = output_venv[:, : self.act_steps] # DPPO version
+                #action_venv = output_venv[:, 0, :]  # New version for taking only final action (not sure it works well)
+                # Alternatively: The old version can be preserved, however during sampling buffer
+                # at _update, we can just use the final actions taken
 
-                # 1.3.2: Apply multi-step action
+
+                # 1.3.2: Apply multi-step action (will it still be multi-step?)
+                # I am not so sure
                 obs_venv, reward_venv, terminated_venv, truncated_venv, info_venv = self.venv.step(action_venv)
                 done_venv = terminated_venv | truncated_venv
                 obs_trajs["state"][step] = prev_obs_venv["state"]
@@ -146,6 +151,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             
             # ==========================
             # 2. Training Step (Update)
+            # (is written as a separate function)
             # ==========================
 
             # ==========================
@@ -162,43 +168,35 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
     # Gozumun nuru
     def _update(self, obs_trajs, chains_trajs):
         # Sample Batch mi gelecek buraya
-        #obs, actions, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
+        obs, actions, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
+        # We might need to take the final action from multi-step part
 
         # ==========================
         # A. Critic Update
         # ==========================
         with torch.no_grad():
-            obs_trajs["state"] = (torch.from_numpy(obs_trajs["state"]).float().to(self.device))
+            N_TARGET_SAMPLES = 8
+            # Get distribution from target actor
+            # Note: Model expects 'cond' input
+            flat_obs = obs.reshape(self.batch_size, -1)
+            next_dist = self.model.target_actor(flat_obs)
 
-            # A.1: Calculate q_value and logprobs
-            # (split into batches to prevent out of memory)
-            num_split = math.ceil(self.n_envs * self.n_steps / self.logprob_batch_size)
-            obs_ts = [{} for _ in range(num_split)]
-            obs_k = einops.rearrange(obs_trajs["state"],"s e ... -> (s e) ...",)
-            obs_ts_k = torch.split(obs_k, self.logprob_batch_size, dim=0)
-            
-            for i, obs_t in enumerate(obs_ts_k):
-                obs_ts[i]["state"] = obs_t
-            
-            q_values_trajs = np.empty((0, self.n_envs))
-            for obs in obs_ts:
-                q_values = self.model.critic(obs).cpu().numpy().flatten() # Sampling fron critic model???
-                q_values_trajs = np.vstack((q_values_trajs, q_values.reshape(-1, self.n_envs)))
-            chains_t = einops.rearrange(torch.from_numpy(chains_trajs).float().to(self.device),"s e t h d -> (s e) t h d",)
-            chains_ts = torch.split(chains_t, self.logprob_batch_size, dim=0)
-            logprobs_trajs = np.empty((0,self.model.ft_denoising_steps,self.horizon_steps,self.action_dim,))
-            for obs, chains in zip(obs_ts, chains_ts):
-                logprobs = self.model.get_logprobs(obs, chains).cpu().numpy()
-                logprobs_trajs = np.vstack((logprobs_trajs,logprobs.reshape(-1, *logprobs_trajs.shape[1:]),))
-            # DPPO code calculated advantage function here, I think mine should be
-            # somewhat different
+            # [B, N, D]
+            next_actions_sampled = next_dist.sample((N_TARGET_SAMPLES,)).transpose(0, 1)
 
-        # k for environment step
-        obs_k = {"state": einops.rearrange(obs_trajs["state"],"s e ... -> (s e) ...",)}
-        chains_k = einops.rearrange(torch.tensor(chains_trajs, device=self.device).float(),"s e t h d -> (s e) t h d",)
-        q_values_k = (torch.tensor(q_values_trajs, device=self.device).float().reshape(-1))
-        # DPPO also had returns_trajs and advantages_trajs here, mine will probably be different
-        logprobs_k = torch.tensor(logprobs_trajs, device=self.device).float()
+            # Average Target Q-Values
+            # Expand next_obs: [B, D] -> [B, N, D] -> [B*N, D]
+            next_obs_expanded = next_obs.unsqueeze(1).expand(-1, N_TARGET_SAMPLES, -1).reshape(-1, obs.shape[1])
+            flat_actions = next_actions_sampled.reshape(-1, self.action_dim)
+
+            # Target Critic expects (cond, action)
+            target_q_values = self.model.get_q(next_obs_expanded, flat_actions, target=True)
+
+            # Reshape back [B, N] and mean
+            target_q_mean = target_q_values.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
+
+            y = rewards + self.gamma * (1 - dones) * target_q_mean
+        
 
         # ==========================
         # B. Actor Update

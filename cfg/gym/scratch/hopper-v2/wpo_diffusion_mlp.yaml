@@ -3,7 +3,7 @@ defaults:
 hydra:
   run:
     dir: ${logdir}
-_target_: agent.finetune.v1_train_wpo_diffusion_agent.TrainWPODiffusionAgent
+_target_: agent.finetune.v3_train_wpo_diffusion_agent.TrainWPODiffusionAgent
 
 name: ${env_name}_wpo_diff_ta${horizon_steps}
 logdir: ${oc.env:DPPO_LOG_DIR}/gym-finetune/${name}/${now:%Y-%m-%d}_${now:%H-%M-%S}_${seed}

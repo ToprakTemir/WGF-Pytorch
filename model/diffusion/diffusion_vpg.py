@@ -25,7 +25,6 @@ from torch.distributions import Normal
 
 
 class VPGDiffusion(DiffusionModel):
-
     def __init__(
         self,
         actor,

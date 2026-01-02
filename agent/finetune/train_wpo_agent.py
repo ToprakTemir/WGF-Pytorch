@@ -214,6 +214,7 @@ class TrainWPOAgent(TrainAgent):
     def _update(self):
         # Sample Batch
         obs, actions, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
+        # We might need to take the final action from multi-step part
 
         # ==========================
         # A. Critic Update
