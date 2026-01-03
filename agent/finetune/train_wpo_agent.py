@@ -284,7 +284,7 @@ class TrainWPOAgent(TrainAgent):
         q1, q2 = self.model.get_q(obs_expanded, flat_sampled_actions)
         Q = q1.sum() # Use Q1's gradients for flow calculation, whichever Q is not important
         # normalize Q with respect to the number of samples to keep scale consistent
-        Q = Q / (N_ACTOR_SAMPLES/2)
+        Q = Q / N_ACTOR_SAMPLES
 
         Q_grad_a = torch.autograd.grad(Q, actions_sampled, create_graph=False)[0]
 

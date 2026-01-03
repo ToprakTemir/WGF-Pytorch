@@ -47,8 +47,8 @@ train:
   # WPO Specifics
   epsilon_mean: 0.008
   epsilon_std: 0.001
-  init_log_alpha_mean: -3.0
-  init_log_alpha_std: -3.0
+  init_log_alpha_mean: -2.0
+  init_log_alpha_std: -2.0
   policy_loss_scale: 1.0
   kl_loss_scale: 1.0
   dual_loss_scale: 1.0
@@ -90,6 +90,7 @@ model:
     cond_dim: ${eval:'${obs_dim} * ${cond_steps}'}
     mlp_dims: [256, 256, 256]
     double_q: True
+    use_layernorm: True
 
   horizon_steps: ${horizon_steps}
   device: ${device}
