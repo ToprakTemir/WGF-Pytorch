@@ -33,7 +33,7 @@ for each episode do (main iteration loop)
             Sample ā'_t̄(t,k),i ∼ πθ̄ (a|k, s̄_t̄(t,k) ) N times (for i in range N)
             Calculate y = R̄_t̄(t,0) + gamma * 1/N * ∑_i( Qw̄(k, s̄_t̄(t,k), ā'_t̄(t,k),i) )
             # Note that s̄_t̄(t,k) also contains the previous action in Q, check this
-            # G*mini recommends dynamic gamma depending on boundary cases, sth like 1 for internals and 0.99 for boundaries, does it make sense? can you check that part
+            # Maybe dynamic gamma, 1 for internals and 0.99 for boundaries
 
             Update critic:
             w ← w − β_Q * ∇_w[ 1/2 * (Qw (k, s̄_t̄(t,k) , ā_t̄(t,k)) − y)^2 ]

@@ -143,8 +143,22 @@ class VPGDiffusion(DiffusionModel):
         index=None,
         use_base_policy=False,
         deterministic=False,
+        network_override=None, # NEW UPDATE
     ):
-        noise = self.actor(x, t, cond=cond)
+        ####### BELOW IS NEW UPDATE #######
+        # 1. Select the Network
+        if network_override is not None:
+            actor = network_override
+        elif use_base_policy:
+            actor = self.actor # Original base policy
+        else:
+            actor = self.actor_ft # The one we are fine-tuning
+
+        # 2. Forward Pass
+        noise = actor(x, t, cond=cond)
+        ####### ABOVE IS NEW UPDATE #######
+        
+        #noise = self.actor(x, t, cond=cond) # GONE DURING NEW UPDATE
         if self.use_ddim:
             ft_indices = torch.where(
                 index >= (self.ddim_steps - self.ft_denoising_steps)
@@ -153,7 +167,7 @@ class VPGDiffusion(DiffusionModel):
             ft_indices = torch.where(t < self.ft_denoising_steps)[0]
 
         # Use base policy to query expert model, e.g. for imitation loss
-        actor = self.actor if use_base_policy else self.actor_ft
+        #actor = self.actor if use_base_policy else self.actor_ft # GONE DURING NEW UPDATE
 
         # overwrite noise for fine-tuning steps
         if len(ft_indices) > 0:
