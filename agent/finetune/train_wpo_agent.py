@@ -5,6 +5,7 @@ import torch
 import logging
 import wandb
 import copy
+import time
 from torch import optim
 import torch.nn.functional as F
 
@@ -89,13 +90,16 @@ class TrainWPOAgent(TrainAgent):
         # Buffer
         self.replay_buffer = ReplayBuffer(
             self.obs_dim * self.n_cond_step,
-            self.action_dim * cfg.horizon_steps,
+            self.action_dim,
             cfg.train.buffer_size,
             self.device
         )
 
         # Total env steps counter
         self.total_env_steps = 0
+
+        # temp for logging
+        self.last_log_time = None
 
     def run(self):
         timer = Timer()
@@ -120,14 +124,13 @@ class TrainWPOAgent(TrainAgent):
                 if step % 100 == 0:
                     log.info(f"Collecting step {step}/{self.n_steps}")
 
-                # Select Action (Attention: Action sampling takes place here!)
+                # Select Action
                 with torch.no_grad():
                     # Obs shape: [n_envs, n_cond_step, obs_dim] -> Flatten for MLP
                     # The MLP expects [n_envs, n_cond_step * obs_dim]
                     flat_obs = obs_venv['state'].reshape(self.n_envs, -1)
                     flat_obs_torch = torch.FloatTensor(flat_obs).to(self.device)
-                    #samples = self.model(flat_obs_torch, deterministic=False) # Old one
-                    samples = self.model({"state": flat_obs_torch}, deterministic=False) # New one (gemini)
+                    samples = self.model(flat_obs_torch, deterministic=False)
                     action_venv = samples.cpu().numpy()
 
                 # Step Env
@@ -194,7 +197,10 @@ class TrainWPOAgent(TrainAgent):
                 log.info(
                     f"Itr {self.itr}: Steps {self.total_env_steps} | "
                     f"Reward {avg_reward:.4f} | "
-                    f"Loss {update_stats.get('wpo_loss', 0):.4f} | "
+                    f"Total Loss {update_stats.get('wpo_loss', 0):.4f} | \n"
+                    f"Drift Loss {update_stats.get('loss_drift', 0):.4f} | "
+                    f"KL Loss {update_stats.get('loss_kl', 0):.4f} | "
+                    f"Dual Loss {update_stats.get('loss_dual', 0):.4f} | "
                     f"Time {time:.2f}"
                 )
 
@@ -214,13 +220,12 @@ class TrainWPOAgent(TrainAgent):
     def _update(self):
         # Sample Batch
         obs, actions, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
-        # We might need to take the final action from multi-step part
 
         # ==========================
         # A. Critic Update
         # ==========================
-        with torch.no_grad():
-            N_TARGET_SAMPLES = 8
+        with torch.no_grad(): # Target Q-Value Calculation
+            N_TARGET_SAMPLES = 32
             # Get distribution from target actor
             flat_obs = obs.reshape(self.batch_size, -1)
             next_dist = self.model.target_actor(flat_obs)
@@ -234,23 +239,28 @@ class TrainWPOAgent(TrainAgent):
             flat_actions = next_actions_sampled.reshape(-1, self.action_dim)
 
             # Target Critic expects (cond, action)
-            target_q_values = self.model.get_q(next_obs_expanded, flat_actions, target=True)
+            target_q1, target_q2 = self.model.get_q(next_obs_expanded, flat_actions, target=True)
 
             # Reshape back [B, N] and mean
-            target_q_mean = target_q_values.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
+            target_q1 = target_q1.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
+            target_q2 = target_q2.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
+            target_q_min = torch.min(target_q1, target_q2)
 
-            y = rewards + self.gamma * (1 - dones) * target_q_mean
+            y = rewards + self.gamma * (1 - dones) * target_q_min
 
         # Update Critic
-        # current_q shape [256], y shape [256, 1] -> Unsqueeze current_q
-        current_q = self.model.get_q(obs, actions).unsqueeze(1)
-        q_loss = F.mse_loss(current_q, y)
+        # q1 shape [256], y shape [256, 1] -> Unsqueeze q
+        q1, q2 = self.model.get_q(obs, actions)
+        q1 = q1.unsqueeze(1)
+        q2 = q2.unsqueeze(1)
+
+        q1_loss = F.mse_loss(q1, y)
+        q2_loss = F.mse_loss(q2, y)
+        q_loss = q1_loss + q2_loss
 
         self.critic_optimizer.zero_grad()
         q_loss.backward()
-
         torch.nn.utils.clip_grad_norm_(self.model.critic.parameters(), max_norm=10.0)
-
         self.critic_optimizer.step()
 
         # ==========================
@@ -262,7 +272,7 @@ class TrainWPOAgent(TrainAgent):
         target_dist = self.model.target_actor(obs)  # Constraint Target
 
         # 2. Sample N actions from Current Actor
-        N_ACTOR_SAMPLES = 8
+        N_ACTOR_SAMPLES = 128
         actions_sampled = policy_dist.sample((N_ACTOR_SAMPLES,)).transpose(0, 1)
         actions_sampled.requires_grad_(True)
 
@@ -271,14 +281,16 @@ class TrainWPOAgent(TrainAgent):
         flat_sampled_actions = actions_sampled.reshape(-1, self.action_dim)
 
         # Use UPDATED critic
-        q_vals = self.model.get_q(obs_expanded, flat_sampled_actions)
-        q_sum = q_vals.sum()
+        q1, q2 = self.model.get_q(obs_expanded, flat_sampled_actions)
+        Q = q1.sum() # Use Q1's gradients for flow calculation, whichever Q is not important
+        # normalize Q with respect to the number of samples to keep scale consistent
+        Q = Q / N_ACTOR_SAMPLES
 
-        grads = torch.autograd.grad(q_sum, actions_sampled, create_graph=False)[0]
+        Q_grad_a = torch.autograd.grad(Q, actions_sampled, create_graph=False)[0]
 
         # 4. WPO Loss
         total_loss, stats = self.wpo_loss(
-            policy_dist, target_dist, actions_sampled.detach(), grads.detach()
+            policy_dist, target_dist, Q_grad_a.detach()
         )
 
         self.actor_optimizer.zero_grad()
@@ -298,7 +310,6 @@ class TrainWPOAgent(TrainAgent):
             self,
             policy_dist,
             target_policy_dist,
-            actions_sampled,
             q_grad_wrt_actions
     ):
         # 1. Unpack
@@ -309,6 +320,18 @@ class TrainWPOAgent(TrainAgent):
 
         # 2. Wasserstein Drift
         avg_q_grad = torch.mean(q_grad_wrt_actions, dim=1)
+        # warning: q grad might be exploding, consider clipping
+        # avg_q_grad = torch.clamp(avg_q_grad, -50.0, 50.0)
+
+        # log the avg_q_grad every 10 seconds
+        t = time.time()
+        if self.last_log_time is None or (t - self.last_log_time) > 10.0:
+            self.last_log_time = t
+            avg_grad_norm = torch.mean(torch.norm(avg_q_grad, dim=-1)).item()
+            log.info(f"Avg Q-Gradient Norm: {avg_grad_norm:.4f}")
+            if self.use_wandb:
+                wandb.log({"train/avg_q_grad_norm": avg_grad_norm}, step=self.itr)
+
         drift_target_mu = (sigma.pow(2) * avg_q_grad).detach()
         loss_policy_drift = -torch.sum(mu * drift_target_mu, dim=-1).mean()
 
@@ -349,8 +372,10 @@ class TrainWPOAgent(TrainAgent):
         return total_loss, {
             "wpo_loss": total_loss.item(),
             "loss_drift": loss_policy_drift.item(),
+            "loss_kl": loss_kl_penalty.item(),
             "loss_dual": loss_dual.item(),
             "kl_mean": mean_kl_mean.mean().item(),
             "kl_std": mean_kl_std.mean().item(),
-            "alpha_mean": alpha_mean.mean().item()
+            "alpha_mean": alpha_mean.mean().item(),
+            "alpha_std": alpha_std.mean().item()
         }
