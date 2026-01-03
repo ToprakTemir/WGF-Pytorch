@@ -222,7 +222,6 @@ class TrainWPOAgent(TrainAgent):
         with torch.no_grad():
             N_TARGET_SAMPLES = 8
             # Get distribution from target actor
-            # Note: Model expects 'cond' input
             flat_obs = obs.reshape(self.batch_size, -1)
             next_dist = self.model.target_actor(flat_obs)
 

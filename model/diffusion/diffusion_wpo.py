@@ -33,13 +33,12 @@ class WPODiffusion(VPGDiffusion):
         horizon_steps,
         device,
         action_dim,
-        ft_denoising_steps, # Not in Toprak
-        init_log_alpha_mean=0.0,
-        init_log_alpha_std=0.0,
-        per_dim_constraining=True,
-        # Other above are same with Toprak
+        ft_denoising_steps,
+        init_log_alpha_mean=0.0, # wpo hyperparameter
+        init_log_alpha_std=0.0,  # wpo hyperparameter
+        per_dim_constraining=True, # wpo hyperparameter
 
-        # Below are not in Toprak, these are diffusion-based parameters taken from diffusion_vpg
+        # Rest is diffusion hyperparameters
         ft_denoising_steps_d=0,
         ft_denoising_steps_t=0,
         network_path=None,
@@ -122,14 +121,6 @@ class WPODiffusion(VPGDiffusion):
         self.log_alpha_mean = nn.Parameter(torch.full(shape, init_log_alpha_mean, device=device))
         self.log_alpha_std = nn.Parameter(torch.full(shape, init_log_alpha_std, device=device))
 
-        #######################
-        # Some extra stuff (almost all of them are in d-wpo training code)
-        #######################
-        #self.epsilon_mean = epsilon_mean
-        #self.epsilon_std = epsilon_std
-        #self.policy_loss_scale = policy_loss_scale
-        #self.kl_loss_scale = kl_loss_scale
-        #self.dual_loss_scale = dual_loss_scale
         self.per_dim_constraining = per_dim_constraining
 
         # At end of WPODiffusion.__init__ (temporary debug)
@@ -179,7 +170,6 @@ class WPODiffusion(VPGDiffusion):
             self,
             policy_dist,
             target_policy_dist,
-            actions_sampled,
             q_grad_wrt_actions
     ):
         # 1. Unpack
