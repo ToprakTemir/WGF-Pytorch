@@ -18,8 +18,8 @@ action_dim: 3
 denoising_steps: 20
 ft_denoising_steps: 10 
 cond_steps: 1
-horizon_steps: 4 # Can be 4
-act_steps: 4 # Can be 4
+horizon_steps: 4
+act_steps: 4
 
 env:
   n_envs: 40
@@ -43,23 +43,23 @@ wandb:
   run: ${now:%H-%M-%S}_${name}
 
 train:
-  n_train_itr: 1000 # Usually it was 1000
-  n_steps: 1000 # Usually it was 1000
+  n_train_itr: 1000
+  n_steps: 1000
   gamma: 0.99
   
   # --- WPO Specifics ---
   # LOWER EPSILON: Trust region must be small for stable drift
-  epsilon_mean: 0.2 # 0.05 can be tried as well  
-  epsilon_std: 0.05
-  init_log_alpha_mean: 0.0 # -1.0 can be tried
-  init_log_alpha_std: 0.0 # -1.0 can be tried
+  epsilon_mean: 0.05
+  epsilon_std: 0.001
+  init_log_alpha_mean: -2.0
+  init_log_alpha_std: -2.0
 
-  policy_loss_scale: 2.0
-  kl_loss_scale: 1.0   # Initially 0.5   
-  dual_loss_scale: 0.0  #  Initially 1.0  
+  policy_loss_scale: 1.0
+  kl_loss_scale: 1.0
+  dual_loss_scale: 1.0
 
   per_dim_constraining: True
-  target_update_period: 1000 # Usually it was 1000
+#  target_update_period: 1000
   tau: 0.005
 
   # --- Optimization ---
