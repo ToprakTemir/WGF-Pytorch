@@ -62,15 +62,14 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
     def __init__(self, cfg):
         super().__init__(cfg)
 
+        self.ft_denoising_steps = cfg.ft_denoising_steps
+        
         self.replay_buffer = DiffusionReplayBuffer(
-            obs_dim=self.obs_dim * self.n_cond_step * self.horizon_steps, # if multi-step horizons are used, save all as 1 transition
-            act_dim=self.action_dim * self.act_steps, # multi-step actions
+            obs_dim=self.obs_dim * self.n_cond_step,      
+            act_dim=self.action_dim * self.horizon_steps, 
             max_size=cfg.train.replay_buffer_size,
             device=self.device
         )
-
-        # TODO: other initializations if needed, check if optimizers constructed in the parent class are sufficient
-
 
     def run(self):
         """
@@ -124,7 +123,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                 with torch.no_grad():
                     flat_curr_obs = prev_obs_venv["state"].reshape(self.n_envs, -1)
                     cond = {"state": torch.from_numpy(prev_obs_venv["state"]).float().to(self.device)}
-                    samples, _, _ = self.model(cond=cond,deterministic=eval_mode,return_chain=True,)
+                    samples = self.model(cond=cond,deterministic=eval_mode,return_chain=True,)
                     # Be careful about horizon-based potential issues
                     output_venv = (samples.trajectories.cpu().numpy())  # n_env x horizon x act
                     chains_venv = (samples.chains.cpu().numpy())  # n_env x denoising x horizon x act
@@ -237,11 +236,12 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                 n_updates = self.n_steps
 
                 for u in range(n_updates):
+                    break
                     stats = self._update()
 
                     # Hard Target Update
-                    # if (self.total_env_steps - self.n_steps + u) % self.target_update_period == 0:
-                    #     self.model.hard_update_targets()
+                    if (self.total_env_steps - self.n_steps + u) % self.target_update_period == 0:
+                         self.model.hard_update_targets()
 
                     # Soft Target Update
                     self.model.soft_update_targets(tau=self.tau)
@@ -255,16 +255,19 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
 
                 # Average stats
                 for k in update_stats.keys():
+                    break
                     update_stats[k] /= n_updates
 
             else:
-                update_stats = {}
+                pass
+            #    update_stats = {}
 
             # ==========================
             # 3. Logging and Saving
             # ==========================
             # Might be directly copy pasted from one of the proposed models
             # (like either dppo or wpo, will depend on our models)
+            log.info(f"We`ll goin our operation against the occupation")
 
 
             self.itr += 1
@@ -295,7 +298,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             cond_expanded = {"state": next_obs_expanded}
 
             # trajectories shape: [B * N, Horizon, Action_Dim]
-            trajectories, _, _, _ = self.model(
+            trajectories, _= self.model(
                 cond_expanded, 
                 return_chain=False, 
                 network=self.model.target_actor
@@ -340,9 +343,20 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         
         N_ACTOR_SAMPLES = 32
 
-        cond = {"state": obs} # shape [B, D_obs]
-        trajectory, chain = self.model(cond, return_chain = True, network=self.model.actor)
+        actor_cond = {"state": obs} # shape [B, D_obs]
         obs_expanded = obs.repeat_interleave(N_ACTOR_SAMPLES, dim=0)
+        actor_cond_expanded = {"state": obs_expanded}
+
+        actor_trajectory, actor_chain = self.model(
+            actor_cond_expanded, 
+            return_chain = True, 
+            network=self.model.actor
+        )
+
+        next_actor_actions_flat = actor_trajectory.reshape(self.batch_size * N_TARGET_SAMPLES, -1)
+
+
+        
         
         # Expand : [B, D] -> [B, N, D] -> [B*N, D]
         obs_exp = obs.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1).reshape(-1, obs.shape[1])

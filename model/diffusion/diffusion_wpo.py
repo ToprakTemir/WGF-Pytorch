@@ -160,3 +160,7 @@ class WPODiffusion(VPGDiffusion):
             for param, target_param in zip(self.critic.parameters(), self.target_critic.parameters()):
                 target_param.data.mul_(1 - tau)
                 torch.add(target_param.data, param.data, alpha=tau, out=target_param.data)
+
+
+    #def estimate_actor_dist(self, cond, is_target=False):
+        

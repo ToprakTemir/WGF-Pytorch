@@ -3,7 +3,7 @@ defaults:
 hydra:
   run:
     dir: ${logdir}
-_target_: agent.finetune.v3_train_wpo_diffusion_agent.TrainWPODiffusionAgent
+_target_: agent.finetune.v2_train_wpo_diffusion_agent.TrainWPODiffusionAgent
 
 name: ${env_name}_wpo_diff_ta${horizon_steps}
 logdir: ${oc.env:DPPO_LOG_DIR}/gym-finetune/${name}/${now:%Y-%m-%d}_${now:%H-%M-%S}_${seed}
@@ -59,7 +59,7 @@ train:
   dual_loss_scale: 1.0
 
   per_dim_constraining: True
-#  target_update_period: 1000
+  target_update_period: 1000
   tau: 0.005
 
   # --- Optimization ---
@@ -67,10 +67,10 @@ train:
   critic_lr: 3e-4         # Slightly lower critic LR to prevent instability
   dual_lr: 5e-5
   batch_size: 256         
-  update_epochs: 10
+  #update_epochs: 10
 
   # --- Buffer ---
-  buffer_size: 1000000
+  replay_buffer_size: 1000000
   warmup_steps: 2000      
   save_model_freq: 100
   val_freq: 10
@@ -80,20 +80,18 @@ train:
 
 model:
   _target_: model.diffusion.diffusion_wpo.WPODiffusion 
-  _recursive_: True 
+  _recursive_: False 
 
-  # --- Parent Class Arguments ---
   device: ${device}
-  gamma_denoising: 0.99
-  action_dim: 3
+  action_dim: ${action_dim}
   horizon_steps: ${horizon_steps}
   obs_dim: ${obs_dim}
+
   denoising_steps: ${denoising_steps}
   ft_denoising_steps: ${ft_denoising_steps}
-  
-  # --- Other Parameters ---
   min_sampling_denoising_std: 0.1 
   min_logprob_denoising_std: 0.1
+  
   init_log_alpha_mean: ${train.init_log_alpha_mean}
   init_log_alpha_std: ${train.init_log_alpha_std}
   per_dim_constraining: ${train.per_dim_constraining}
@@ -112,7 +110,7 @@ model:
 
   critic:
     _target_: model.common.critic.CriticObsAct
-    action_dim: ${action_dim}
+    action_dim: ${eval:'${action_dim} * ${horizon_steps}'}
     action_steps: ${act_steps} 
     cond_dim: ${eval:'${obs_dim} * ${cond_steps}'}
     mlp_dims: [256, 256, 256]

@@ -244,9 +244,9 @@ class TrainWPOAgent(TrainAgent):
             # Reshape back [B, N] and mean
             target_q1 = target_q1.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
             target_q2 = target_q2.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
-            target_q_min = torch.min(target_q1, target_q2)
+            target_q = torch.min(target_q1, target_q2)
 
-            y = rewards + self.gamma * (1 - dones) * target_q_min
+            y = rewards + self.gamma * (1 - dones) * target_q
 
         # Update Critic
         # q1 shape [256], y shape [256, 1] -> Unsqueeze q

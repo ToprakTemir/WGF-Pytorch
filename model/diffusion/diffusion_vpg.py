@@ -280,9 +280,6 @@ class VPGDiffusion(DiffusionModel):
         if self.use_ddim and self.ft_denoising_steps == self.ddim_steps:
             chain.append(x)
 
-        final_mean = None
-        final_std = None
-
         for i, t in enumerate(t_all):
             t_b = make_timesteps(B, t, device)
             index_b = make_timesteps(B, i, device)
@@ -310,10 +307,7 @@ class VPGDiffusion(DiffusionModel):
                     std = torch.clip(std, min=1e-3)
                 else:  # use higher minimum noise
                     std = torch.clip(std, min=min_sampling_denoising_std)
-
-            if i == len(t_all) - 1:
-                final_mean = mean
-                final_std = std
+        
 
             noise = torch.randn_like(x).clamp_(
                 -self.randn_clip_value, self.randn_clip_value
@@ -336,7 +330,7 @@ class VPGDiffusion(DiffusionModel):
 
         if return_chain:
             chain = torch.stack(chain, dim=1)
-        return Sample(x, chain), final_mean, final_std
+        return Sample(x, chain)
 
     # ---------- RL training ----------#
 
