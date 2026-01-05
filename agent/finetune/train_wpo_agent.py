@@ -310,7 +310,7 @@ class TrainWPOAgent(TrainAgent):
             self,
             policy_dist,
             target_policy_dist,
-            q_grad_wrt_actions
+            q_grad_a
     ):
         # 1. Unpack
         mu = policy_dist.base_dist.loc
@@ -319,7 +319,7 @@ class TrainWPOAgent(TrainAgent):
         target_sigma = target_policy_dist.base_dist.scale
 
         # 2. Wasserstein Drift
-        avg_q_grad = torch.mean(q_grad_wrt_actions, dim=1)
+        avg_q_grad = torch.mean(q_grad_a, dim=1)
         # warning: q grad might be exploding, consider clipping
         # avg_q_grad = torch.clamp(avg_q_grad, -50.0, 50.0)
 

@@ -16,7 +16,7 @@ env_name: hopper-medium-v2
 obs_dim: 11
 action_dim: 3
 denoising_steps: 20
-ft_denoising_steps: 10 
+ft_denoising_steps: 5
 cond_steps: 1
 horizon_steps: 4
 act_steps: 4

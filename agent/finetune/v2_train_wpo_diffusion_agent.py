@@ -70,13 +70,15 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
     def __init__(self, cfg):
         super().__init__(cfg)
 
-        # ==========================
-        # Initialization stuff
-        # ==========================
+        self.replay_buffer = DiffusionReplayBuffer(
+            obs_dim=self.obs_dim * self.n_cond_step * self.horizon_steps, # if multi-step horizons are used, save all as 1 transition
+            act_dim=self.action_dim * self.act_steps, # multi-step actions
+            max_size=cfg.train.replay_buffer_size,
+            device=self.device
+        )
 
+        # TODO: other initializations if needed, check if optimizers constructed in the parent class are sufficient
 
-
-        pass
 
     def run(self):
         """
@@ -88,7 +90,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
 
         # Main loop
         while self.itr < self.n_train_itr:
-            # --- 1. Evaluation Mode --- # Dursun simdilik, senden aldim burayi, dppo da da mevcut bu
+
             eval_mode = self.itr % self.val_freq == 0 and not self.force_train
             if eval_mode:
                 self.model.eval()
@@ -100,7 +102,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             # ==========================
             # 1. Collect data
             # ==========================
-            # 1.1: Reset your environment
+            # 1.1: Reset environment
             prev_obs_venv = self.reset_env_all() # ! I am a bit unsure about where this should come !
 
             # Reset env before iteration starts (1) if specified, (2) at eval mode, or (3) right after eval mode
@@ -112,7 +114,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             #    # if done at the end of last iteration, the envs are just reset
             #    firsts_trajs[0] = done_venv
 
-            # 1.2: Create holders
+            # 1.2: Create buffers
             obs_trajs = {"state": np.zeros((self.n_steps, self.n_envs, self.n_cond_step, self.obs_dim))}
             chains_trajs = np.zeros((self.n_steps, self.n_envs,self.model.ft_denoising_steps + 1,self.horizon_steps,self.action_dim,))
             terminated_trajs = np.zeros((self.n_steps, self.n_envs))
@@ -123,41 +125,29 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
 
             # 1.3: Collect a set of trajectories from env
             for step in range(self.n_steps):
-                if step % 10 == 0:
-                    print(f"Processed step {step} of {self.n_steps}")
-                #if step % 100 == 0:
-                #    log.info(f"Collecting step {step}/{self.n_steps}")
+                if step % 100 == 0:
+                   log.info(f"Collecting step {step}/{self.n_steps}")
                 
                 # 1.3.1: Select action 
                 with torch.no_grad():
                     flat_curr_obs = prev_obs_venv["state"].reshape(self.n_envs, -1)
-                    
                     cond = {"state": torch.from_numpy(prev_obs_venv["state"]).float().to(self.device)}
-                    # This should invoke the forward of VPGDiffusion
                     samples = self.model(cond=cond,deterministic=eval_mode,return_chain=True,)
                     # Be careful about horizon-based potential issues
-                    # Output doesn`t seem to be used for now
                     output_venv = (samples.trajectories.cpu().numpy())  # n_env x horizon x act
                     chains_venv = (samples.chains.cpu().numpy())  # n_env x denoising x horizon x act
-                action_venv = output_venv[:, : self.act_steps] # DPPO version
-                #action_venv = output_venv[:, 0, :]  # New version for taking only final action (not sure it works well)
-                # Alternatively: The old version can be preserved, however during sampling buffer
-                # at _update, we can just use the final actions taken
+                action_venv = output_venv[:, :self.act_steps] # Same indexing done in DPPO
 
-
-                # 1.3.2: Apply multi-step action (will it still be multi-step?)
-                # I am not so sure
+                # 1.3.2: Apply multi-step action
                 obs_venv, reward_venv, terminated_venv, truncated_venv, info_venv = self.venv.step(action_venv)
                 done_venv = terminated_venv | truncated_venv
 
-                # Note: Some of these were used during result calculation, maybe we might
-                # use some of them or change evaluation mechanics as well
-                #flat_curr_obs = prev_obs_venv["state"].reshape(self.n_envs, -1)
-                #obs_trajs["state"][step] = prev_obs_venv["state"]
-                #chains_trajs[step] = chains_venv
-                #reward_trajs[step] = reward_venv
-                #terminated_trajs[step] = terminated_venv
-                #firsts_trajs[step + 1] = done_venv
+                flat_curr_obs = prev_obs_venv["state"].reshape(self.n_envs, -1)
+                obs_trajs["state"][step] = prev_obs_venv["state"]
+                chains_trajs[step] = chains_venv
+                reward_trajs[step] = reward_venv
+                terminated_trajs[step] = terminated_venv
+                firsts_trajs[step + 1] = done_venv
 
                 # 1.3.3: Store in Buffer 
                 # We flatten observation for the buffer to match network input
@@ -169,14 +159,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                 K_steps = chains_venv.shape[1] - 1
                 flat_chain = chains_venv.reshape(self.n_envs, K_steps + 1, -1)
 
-                # === Loop through the denoising chain ===
-                # Corresponds to: for k = K-1 to 0 in your pseudocode
-                # Note: chains usually go [Noise, ..., Clean]. 
-                # So index 0 is x_K, index 1 is x_{K-1}, ..., index K is x_0
-
                 for k_idx in range(K_steps):
-                    # Determine the "k" value (High k means more noise)
-                    # If index 0 is max noise (K), then current k = K - k_idx
                     current_k = K_steps - k_idx
                     
                     # The "State" component: a_t^k (Current noisy sample)
@@ -186,49 +169,30 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                     next_cleaner = flat_chain[:, k_idx + 1]
                     
                     # --- Case 1: Intermediate Denoising Step (k > 0) ---
-                    if k_idx < K_steps - 1:
+                    if current_k > 0:
                         r_step = np.zeros((self.n_envs, 1), dtype=np.float32) # Reward is 0
                         d_step = np.zeros((self.n_envs, 1), dtype=np.float32) # Done is 0 (we are still in the same timestep t)
                         nxt_obs_step = flat_curr_obs # Next state observation is SAME as current (s_t)
-                        # Next state noisy action is the cleaner version we just calculated
-                        #nxt_noisy_step = next_cleaner 
-                        
-                        # Add internal transition
-                        self.replay_buffer.add(
-                            k=current_k,
-                            obs=flat_curr_obs,
-                            action=curr_noisy,
-                            denoised_action=next_cleaner,
-                            next_action=next_cleaner, 
-                            reward=r_step,
-                            next_obs=nxt_obs_step,
-                            done=d_step
-                        )
+                        next_action = next_cleaner # Next state noisy action is the cleaner version we just calculated
 
                     # --- Case 2: Final Environment Step (k = 0) ---
+                    # executing a^0 in env and getting s_{t+1}
                     else:
-                        # This corresponds to executing a^0 in env and getting s_{t+1}
-                        # Reward is REAL environment reward
                         r_step = reward_venv[:, None]
                         d_step = done_venv[:, None] # Done is REAL environment done
                         nxt_obs_step = flat_next_obs # Next state is NEW env observation s_{t+1}
+                        next_action = np.random.randn(*curr_noisy.shape).astype(np.float32)
                         
-                        # IMPORTANT: The pseudocode says next state includes "New Gaussian Noise" (a_{t+1}^K)
-                        # You must sample new noise here to complete the tuple (s', a^K)
-                        # Assuming gaussian noise
-                        new_noise = np.random.randn(*curr_noisy.shape).astype(np.float32)
-                        
-                        # Add terminal/external transition
-                        self.replay_buffer.add(
-                            k=0, # Note: Or 1, depending on how you define the last step index
-                            obs=flat_curr_obs,
-                            action=curr_noisy,
-                            denoised_action=next_cleaner, # This is x_0 (cleanest)
-                            next_action=new_noise, # s_{t+1}'s paired noise
-                            reward=r_step,
-                            next_obs=nxt_obs_step,
-                            done=d_step
-                        )
+                    self.replay_buffer.add(
+                        k=current_k,
+                        obs=flat_curr_obs,
+                        action=curr_noisy,
+                        denoised_action=next_cleaner,
+                        next_action=next_action,
+                        reward=r_step,
+                        next_obs=nxt_obs_step,
+                        done=d_step
+                    )
 
                 # 1.3.4: Update for next step
                 prev_obs_venv = obs_venv
@@ -288,10 +252,8 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
   
             
             
-            # Back to the lab again...
-            self.itr += 1 
+            self.itr += 1
         
-    # Gozumun nuru
     def _update(self):
         # Sample Batch mi gelecek buraya
         k, obs, noisy_action, denoised_action, next_noisy_action, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
@@ -397,9 +359,6 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             ).mean(dim=1, keepdim=True)
 
             # Calculate Target y
-            # Note: Dones only matter if we are at an environment step (k=0)
-            # But step_gamma handles the k>0 case (making it 1.0), so we just need to ensure 
-            # done is 0 for internal steps (which it likely is in the buffer anyway)
             y = rewards + step_gamma * (1 - dones) * target_q_mean
         
         # Current Q inputs: (obs, noisy_action, denoised_action, k)
@@ -431,12 +390,6 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         obs = obs[valid_mask]
         noisy_action = noisy_action[valid_mask]
         
-        # Freezing Critic (Standard WPO/RL practice)
-        # YK: Bu sanki sende yoktu diye hatirliyorum, ama bilemedim, bakilabilir
-        # (update sonu bu parametreler tekrardan acilacak olmasi lazim)
-        for p in self.model.critic.parameters():
-            p.requires_grad = False
-
         N_ACTOR_SAMPLES = 8
 
         cond = {"state": obs} # shape [B, D_obs]
@@ -451,7 +404,6 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             cond=cond,
             network_override=self.model.actor 
         )
-        # YK: Bu torch_no_grad da sanki sende yoktu, ama mantikli duruyor bir taraftan da
         with torch.no_grad():
             mu_targ, logvar_targ, _ = self.model.p_mean_var(
                 x=noisy_action,
@@ -474,9 +426,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
 
         # 2. Sample Actions (YK: r of rsample = Reparameterization Trick)
         # We sample from the CURRENT policy, actions_sampled shape: [B, N, D]
-        # YK: Bu bir sekilde N_ACTOR_SAMPLES tane sample veriyormus
-        # ben sahsen kendisinin kara buyu oldugunu dusunuyorum fsojifojsfkspksd
-        actions_sampled = policy_dist.rsample() 
+        actions_sampled = policy_dist.rsample()
         # YK: Burada G*mini ben senin require_grad/detach mantigini yapmaya
         # calisinda computationally inefficient falan filan dedi, oyle
         # olunca detach ustune require_grad formatinda degistirdim (asagida bu)
@@ -498,6 +448,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             k_exp
         ) # YK: Senin get_q da kullanilabilir belki, ama orada da herhalukarda 
         # Q nun yapisi degisecek sanki
+        # Todo: Ben orda get_q yazmamın nedeni DPPO'nun Q'sunun dictionary şeklinde {"state": ...} istemesi, o ara dictionary kullanma kısmını kaldırıp direkt state input vermek için yapmıştım, aynı işe yarayan bi get_q yazarız buna da
         
         # Compute Gradients: dQ / d_action
         q_sum = q_values.sum()
@@ -511,14 +462,12 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         total_loss, stats = self.wpo_loss(
             policy_dist, 
             target_dist, 
-            actions_sampled.detach(),
             q_grads.detach() # Gradients are treated as constants in the loss formula
-        ) # YK: Biz actions_sampled i WPO lossun icinde kullanmamiza gerek var mi
-        # senin kodda ona dummy parameter diyor sanki
+        )
 
         # Optimization Step
         self.actor_optimizer.zero_grad()
-        self.dual_optimizer.zero_grad() # If using Lagrangians
+        self.dual_optimizer.zero_grad()
         
         total_loss.backward()
 
@@ -530,69 +479,4 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         self.actor_optimizer.step()
         self.dual_optimizer.step()
 
-        # Re-enable critic grads
-        for p in self.model.critic.parameters():
-            p.requires_grad = True 
-
         return stats
-
-    def wpo_loss(
-            self,
-            policy_dist,
-            target_policy_dist,
-            actions_sampled, # YK: Yukaridaki `dummy parameter` derken kastettigim sey bu
-            q_grad_wrt_actions
-    ):
-        # 1. Unpack
-        mu = policy_dist.base_dist.loc
-        sigma = policy_dist.base_dist.scale
-        target_mu = target_policy_dist.base_dist.loc
-        target_sigma = target_policy_dist.base_dist.scale
-
-        # 2. Wasserstein Drift
-        avg_q_grad = torch.mean(q_grad_wrt_actions, dim=1)
-        drift_target_mu = (sigma.pow(2) * avg_q_grad).detach()
-        loss_policy_drift = -torch.sum(mu * drift_target_mu, dim=-1).mean()
-
-        # 3. KL Constraints
-        dist_fixed_std = Normal(loc=mu, scale=target_sigma.detach())
-        dist_fixed_mean = Normal(loc=target_mu.detach(), scale=sigma)
-        target_dist_base = Normal(loc=target_mu.detach(), scale=target_sigma.detach())
-
-        kl_mean = kl_divergence(target_dist_base, dist_fixed_std)
-        kl_std = kl_divergence(target_dist_base, dist_fixed_mean)
-
-        if not self.per_dim_constraining:
-            kl_mean = kl_mean.sum(dim=-1, keepdim=True)
-            kl_std = kl_std.sum(dim=-1, keepdim=True)
-
-        mean_kl_mean = kl_mean.mean(dim=0)
-        mean_kl_std = kl_std.mean(dim=0)
-
-        # 4. Dual Losses
-        alpha_mean = self.model.get_alpha(self.model.log_alpha_mean)
-        alpha_std = self.model.get_alpha(self.model.log_alpha_std)
-
-        alpha_mean = torch.clamp(alpha_mean, max=100.0) # Clamp to prevent from dominating drift too much in the loss calculation
-        alpha_std = torch.clamp(alpha_std, max=100.0)
-
-        loss_kl_penalty = torch.sum(alpha_mean.detach() * mean_kl_mean) + \
-                          torch.sum(alpha_std.detach() * mean_kl_std)
-
-        loss_dual = torch.sum(alpha_mean * (self.epsilon_mean - mean_kl_mean.detach())) + \
-                    torch.sum(alpha_std * (self.epsilon_std - mean_kl_std.detach()))
-
-        total_loss = (
-                self.policy_loss_scale * loss_policy_drift +
-                self.kl_loss_scale * loss_kl_penalty +
-                self.dual_loss_scale * loss_dual
-        )
-
-        return total_loss, {
-            "wpo_loss": total_loss.item(),
-            "loss_drift": loss_policy_drift.item(),
-            "loss_dual": loss_dual.item(),
-            "kl_mean": mean_kl_mean.mean().item(),
-            "kl_std": mean_kl_std.mean().item(),
-            "alpha_mean": alpha_mean.mean().item()
-        }

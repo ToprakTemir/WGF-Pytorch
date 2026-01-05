@@ -55,7 +55,7 @@ class WPODiffusion(VPGDiffusion):
         )
         #######################
         # Diffusion-related initializations (these are not in Toprak)
-        # These are mostfy diffusion fine-tuning-related, coming from diffusion_vpg.py
+        # These are mostly diffusion fine-tuning-related, coming from diffusion_vpg.py
         #######################
         assert ft_denoising_steps <= self.denoising_steps
         assert ft_denoising_steps <= self.ddim_steps if self.use_ddim else True
@@ -88,12 +88,10 @@ class WPODiffusion(VPGDiffusion):
 
         #self.horizon_steps = horizon_steps
         self.action_dim = action_dim
-
-        # Re-name network to actor
         self.actor = self.network
         
         #self.critic = critic.to(device)
-        self.critic = hydra.utils.instantiate(
+        self.critic = hydra.utils.instantiate( # TODO: bu neden böyle, action_steps neden 1?
             critic,
             action_dim=action_dim,
             action_steps=1
@@ -131,10 +129,7 @@ class WPODiffusion(VPGDiffusion):
     # from diffusion_vpg.py will/can be used
     #######################
     
-    #######################
-    # Codes from Toprak
-    #######################
-    def get_q(self, obs, action, target=False): 
+    def get_q(self, obs, action, target=False):
         """
         Helper to handle input formatting for CriticObsAct
         """
