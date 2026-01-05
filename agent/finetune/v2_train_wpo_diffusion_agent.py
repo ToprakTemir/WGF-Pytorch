@@ -23,18 +23,15 @@ class DiffusionReplayBuffer:
         self.size = 0
         self.device = device
 
-        self.k = np.zeros((max_size, 1), dtype=np.float32) 
+        self.k = np.zeros((max_size, 1), dtype=np.float32)
         self.obs = np.zeros((max_size, obs_dim), dtype=np.float32)
         self.action = np.zeros((max_size, act_dim), dtype=np.float32) # Current noisy action
-        # (I am a bit unsure whether we should add the (residual) noise as well or not)
-        self.denoised_action = np.zeros((max_size, act_dim), dtype=np.float32)
-        self.next_action = np.zeros((max_size, act_dim), dtype=np.float32) # Denoised action of (if at the end) Gaussian noise
         self.next_obs = np.zeros((max_size, obs_dim), dtype=np.float32)
         
         self.rewards = np.zeros((max_size, 1), dtype=np.float32)
         self.dones = np.zeros((max_size, 1), dtype=np.float32)
 
-    def add(self, k, obs, action, denoised_action, next_action, reward, next_obs, done):
+    def add(self, k, obs, action, reward, next_obs, done):
         # Handle vector env inputs
         n_samples = obs.shape[0]
         indices = np.arange(self.ptr, self.ptr + n_samples) % self.max_size
@@ -42,8 +39,6 @@ class DiffusionReplayBuffer:
         self.k[indices] = k
         self.obs[indices] = obs
         self.action[indices] = action
-        self.denoised_action[indices] = denoised_action
-        self.next_action[indices] = next_action
         self.rewards[indices] = reward
         self.next_obs[indices] = next_obs
         self.dones[indices] = done
@@ -59,8 +54,6 @@ class DiffusionReplayBuffer:
             torch.FloatTensor(self.k[ind]).to(self.device),
             torch.FloatTensor(self.obs[ind]).to(self.device),
             torch.FloatTensor(self.action[ind]).to(self.device),
-            torch.FloatTensor(self.denoised_action[ind]).to(self.device),
-            torch.FloatTensor(self.next_action[ind]).to(self.device),
             torch.FloatTensor(self.rewards[ind]).to(self.device),
             torch.FloatTensor(self.next_obs[ind]).to(self.device),
             torch.FloatTensor(self.dones[ind]).to(self.device)
@@ -187,8 +180,6 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                         k=current_k,
                         obs=flat_curr_obs,
                         action=curr_noisy,
-                        denoised_action=next_cleaner,
-                        next_action=next_action,
                         reward=r_step,
                         next_obs=nxt_obs_step,
                         done=d_step
@@ -249,131 +240,29 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             # ==========================
             # Might be directly copy pasted from one of the proposed models
             # (like either dppo or wpo, will depend on our models)
-  
-            
-            
+
+
             self.itr += 1
         
     def _update(self):
         # Sample Batch mi gelecek buraya
-        k, obs, noisy_action, denoised_action, next_noisy_action, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
+        obs, action, rewards, next_obs, dones = self.replay_buffer.sample(self.batch_size)
         # We might need to take the final action from multi-step part
 
         # ==========================
         # A. Critic Update
         # ==========================
         with torch.no_grad():
-            N_TARGET_SAMPLES = 8
+            N_TARGET_SAMPLES = 32
 
-            # --- 1. Determine "Next" Diffusion Step (k') ---
-            # If current k > 0, next is k-1. If current k == 0, next is K_max.
-            # We assume self.model.K is the max diffusion step (e.g., 100 or 1000)
-            # YK: Buranin olayini tam cozemedim
-            max_steps = self.model.ft_denoising_steps 
-            next_k = torch.where(k > 0, k - 1, max_steps * torch.ones_like(k))
+            # 1. Get Target Denoised Actions
+            cond = {"state": next_obs} # shape [B, D_obs]
+            mu_targ, logvar_targ, _ = self.model(cond, return_chain=False)
 
-            # --- 2. Determine Dynamic Gamma ---
-            # If k > 0, this is an internal denoising step (gamma=1, reward=0)
-            # If k == 0, this is a real env step (gamma=0.99, reward=real)
-            # Note: dones usually only apply when k=0 as well
-            # YK: Bu konustugumuz dynamic gamma muhabbeti
-            step_gamma = torch.where(
-                k > 0, torch.ones_like(rewards), 
-                torch.tensor(self.gamma, device=self.device)
-            )
+            sampled_actions =
 
-            # --- 3. Evaluate Target Critic ---
-            # Critic Q(s', a', k') inputs:
-            # s' = (next_obs, next_noisy_action)
-            # a' = next_denoised_sampled
-            # k' = next_k
-            # YK: TO-DO: Q networkun yapisi ayarlanacak!!!
 
-            # Expand state components for N samples
-            # next_obs: [B, D_o] -> [B*N, D_o]
-            # YK: Ben bu expand squeeze reshape kisimlarinda biraz koptum,
-            # umarim oralarda sacma sapan bir sey yoktur
-            next_obs_exp = next_obs.unsqueeze(1).expand(-1, N_TARGET_SAMPLES, -1).reshape(-1, obs.shape[1])
-            cond_exp = {"state": next_obs_exp}
 
-            # next_noisy: [B, D_a] -> [B*N, D_a]
-            next_noisy_exp = next_noisy_action.unsqueeze(1).expand(-1, N_TARGET_SAMPLES, -1).reshape(-1, noisy_action.shape[1])
-
-            # next_k: [B, 1] -> [B*N, 1]
-            next_k_exp = next_k.unsqueeze(1).expand(-1, N_TARGET_SAMPLES, -1).reshape(-1, 1)
-
-            # Identify which samples are denoising (k > 0) vs reset (k = 0)
-            # (You still need this mask because p_mean_var can't handle the k=0 reset case)
-            # YK: Bura galiba finetune ayiklamasi yapiyor, ama tam anlamadim acikcasi
-            is_pure_noise = (next_k_exp >= self.model.ft_denoising_steps).squeeze()
-            denoise_indices = torch.nonzero(~is_pure_noise).squeeze()
-            
-            # Prepare Output Container
-            # Initialize with standard Gaussian noise (Handles Case B: Reset)
-            next_denoised_sampled = torch.randn_like(next_noisy_exp)
-
-            if len(denoise_indices) > 0:
-                # Get valid inputs
-                x_input = next_noisy_exp[denoise_indices]
-                t_input = next_k_exp[denoise_indices].flatten().long()
-                c_input = {key: val[denoise_indices] for key, val in cond_exp.items()}
-
-                # === CALL THE MODIFIED FUNCTION ===
-                # We pass self.model.target_actor here!
-                mu, logvar, _ = self.model.p_mean_var(
-                    x=x_input, 
-                    t=t_input, 
-                    cond=c_input, 
-                    network_override=self.model.target_actor
-                )
-
-                # === REPARAMETERIZE (Sample) ===
-                std = torch.exp(0.5 * logvar)
-                
-                # Apply your minimum std constraint (Important for exploration/smoothing)
-                min_std = self.model.get_min_sampling_denoising_std()
-                if isinstance(min_std, float):
-                    std = torch.clip(std, min=min_std)
-
-                noise = torch.randn_like(x_input)
-                next_denoised_sampled[denoise_indices] = mu + std * noise
-
-            # Reshape back for Critic
-            #next_denoised_sampled = next_denoised_sampled.reshape(self.batch_size, N_TARGET_SAMPLES, self.action_dim)
-                
-            # Flatten sampled actions: [B*N, D_a]
-            #flat_next_denoised = next_denoised_sampled.reshape(-1, self.action_dim)
-            flat_next_denoised = next_denoised_sampled
-
-            # Get Q values
-            target_q_values = self.model.target_critic(
-                next_obs_exp, 
-                next_noisy_exp, 
-                flat_next_denoised, 
-                next_k_exp
-            )
-
-            # Reshape back [B, N] and average
-            target_q_mean = target_q_values.reshape(
-                self.batch_size, N_TARGET_SAMPLES
-            ).mean(dim=1, keepdim=True)
-
-            # Calculate Target y
-            y = rewards + step_gamma * (1 - dones) * target_q_mean
-        
-        # Current Q inputs: (obs, noisy_action, denoised_action, k)
-        current_q = self.model.critic(obs, noisy_action, denoised_action, k)
-        
-        # MSE Loss
-        q_loss = F.mse_loss(current_q, y)
-
-        self.critic_optimizer.zero_grad()
-        q_loss.backward()
-
-        # Gradient Clipping (Optional but recommended)
-        torch.nn.utils.clip_grad_norm_(self.model.critic.parameters(), max_norm=10.0)
-
-        self.critic_optimizer.step()
 
         # ==========================
         # B. Actor Update
@@ -390,38 +279,24 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
         obs = obs[valid_mask]
         noisy_action = noisy_action[valid_mask]
         
-        N_ACTOR_SAMPLES = 8
+        N_ACTOR_SAMPLES = 32
 
         cond = {"state": obs} # shape [B, D_obs]
-        
-        # 1. Distributions
-        # YK: I think this time we do not need to use network_override, but anyway
-        # YK: Aren`t we using actor_ft network here for finetuning??
-        # YK: Bunun inputlari calisiyor olmasi lazim, ama ufak kafam karisti acikcasi
-        mu_curr, logvar_curr, _ = self.model.p_mean_var(
-            x=noisy_action,
-            t=k.flatten().long(),
-            cond=cond,
-            network_override=self.model.actor 
-        )
+        mu, logvar = self.model(cond, return_chain = True)
         with torch.no_grad():
-            mu_targ, logvar_targ, _ = self.model.p_mean_var(
-                x=noisy_action,
-                t=k.flatten().long(),
-                cond=cond,
-                network_override=self.model.target_actor 
-            )
+            mu_target, logvar_target = self.model.target_actor(cond, return_chain = True)
 
-        # YK: Buralarda yine expand reshape falan filan var, az koptum
+        # TODO: chainleri handlelamiyorum bundan sonra, bu satirdan sonra outputlarin kullanisina bak
+
         # Expand Parameters [B, D] -> [B, N, D]
-        mu_curr = mu_curr.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-        std_curr = torch.exp(0.5 * logvar_curr).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
+        mu = mu.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
+        std_curr = torch.exp(0.5 * logvar).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
         
-        mu_targ = mu_targ.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-        std_targ = torch.exp(0.5 * logvar_targ).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
+        mu_targ = mu_target.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
+        std_targ = torch.exp(0.5 * logvar_target).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
 
         # Create Distributions
-        policy_dist = torch.distributions.Normal(mu_curr, std_curr)
+        policy_dist = torch.distributions.Normal(mu, std_curr)
         target_dist = torch.distributions.Normal(mu_targ, std_targ)
 
         # 2. Sample Actions (YK: r of rsample = Reparameterization Trick)
