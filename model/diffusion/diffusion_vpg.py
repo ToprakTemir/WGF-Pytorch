@@ -244,6 +244,7 @@ class VPGDiffusion(DiffusionModel):
         deterministic=False,
         return_chain=True,
         use_base_policy=False,
+        actor_name=None
     ):
         """
         Forward pass for sampling actions.
@@ -278,6 +279,10 @@ class VPGDiffusion(DiffusionModel):
             chain.append(x)
         if self.use_ddim and self.ft_denoising_steps == self.ddim_steps:
             chain.append(x)
+
+        final_mean = None
+        final_std = None
+
         for i, t in enumerate(t_all):
             t_b = make_timesteps(B, t, device)
             index_b = make_timesteps(B, i, device)
@@ -288,6 +293,7 @@ class VPGDiffusion(DiffusionModel):
                 index=index_b,
                 use_base_policy=use_base_policy,
                 deterministic=deterministic,
+                network_override=actor_name
             )
             std = torch.exp(0.5 * logvar)
 
@@ -304,6 +310,11 @@ class VPGDiffusion(DiffusionModel):
                     std = torch.clip(std, min=1e-3)
                 else:  # use higher minimum noise
                     std = torch.clip(std, min=min_sampling_denoising_std)
+
+            if i == len(t_all) - 1:
+                final_mean = mean
+                final_std = std
+
             noise = torch.randn_like(x).clamp_(
                 -self.randn_clip_value, self.randn_clip_value
             )
@@ -325,7 +336,7 @@ class VPGDiffusion(DiffusionModel):
 
         if return_chain:
             chain = torch.stack(chain, dim=1)
-        return Sample(x, chain)
+        return Sample(x, chain), final_mean, final_std
 
     # ---------- RL training ----------#
 

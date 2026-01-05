@@ -27,7 +27,6 @@ class DiffusionReplayBuffer:
         self.obs = np.zeros((max_size, obs_dim), dtype=np.float32)
         self.action = np.zeros((max_size, act_dim), dtype=np.float32) # Current noisy action
         self.next_obs = np.zeros((max_size, obs_dim), dtype=np.float32)
-        
         self.rewards = np.zeros((max_size, 1), dtype=np.float32)
         self.dones = np.zeros((max_size, 1), dtype=np.float32)
 
@@ -125,7 +124,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
                 with torch.no_grad():
                     flat_curr_obs = prev_obs_venv["state"].reshape(self.n_envs, -1)
                     cond = {"state": torch.from_numpy(prev_obs_venv["state"]).float().to(self.device)}
-                    samples = self.model(cond=cond,deterministic=eval_mode,return_chain=True,)
+                    samples, _, _ = self.model(cond=cond,deterministic=eval_mode,return_chain=True,)
                     # Be careful about horizon-based potential issues
                     output_venv = (samples.trajectories.cpu().numpy())  # n_env x horizon x act
                     chains_venv = (samples.chains.cpu().numpy())  # n_env x denoising x horizon x act
@@ -232,8 +231,34 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             
             # ==========================
             # 2. Training Step (Update)
-            # (is written as a separate function)
             # ==========================
+            if self.total_env_steps >= self.warmup_steps:
+                update_stats = {}
+                n_updates = self.n_steps
+
+                for u in range(n_updates):
+                    stats = self._update()
+
+                    # Hard Target Update
+                    # if (self.total_env_steps - self.n_steps + u) % self.target_update_period == 0:
+                    #     self.model.hard_update_targets()
+
+                    # Soft Target Update
+                    self.model.soft_update_targets(tau=self.tau)
+
+                    # Aggregate stats
+                    if u == 0:
+                        update_stats = stats
+                    else:
+                        for k, v in stats.items():
+                            update_stats[k] += v
+
+                # Average stats
+                for k in update_stats.keys():
+                    update_stats[k] /= n_updates
+
+            else:
+                update_stats = {}
 
             # ==========================
             # 3. Logging and Saving
@@ -257,58 +282,70 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
 
             # 1. Get Target Denoised Actions
             cond = {"state": next_obs} # shape [B, D_obs]
-            mu_targ, logvar_targ, _ = self.model(cond, return_chain=False)
 
-            sampled_actions =
+            #next_actions_sampled = []
+            #for i in range(N_TARGET_SAMPLES):
+            #    trajectory, _ = self.model(cond, return_chain=False, actor_name=self.model.target_actor)
+            #    for action in trajectory:
+            #        next_actions_sampled.append(action)
 
+            # vectorized version instead of the previous loop
+            # Expand next_obs: [B, D] -> [B * N, D]
+            next_obs_expanded = next_obs.repeat_interleave(N_TARGET_SAMPLES, dim=0)
+            cond_expanded = {"state": next_obs_expanded}
 
+            # trajectories shape: [B * N, Horizon, Action_Dim]
+            trajectories, _, _, _ = self.model(
+                cond_expanded, 
+                return_chain=False, 
+                network=self.model.target_actor
+            )
+            # [B * N, H, A] -> [B * N, H * A]
+            next_actions_flat = trajectories.reshape(self.batch_size * N_TARGET_SAMPLES, -1)
 
+            target_q1, target_q2 = self.model.get_q(
+                next_obs_expanded, 
+                next_actions_flat, 
+                target=True
+            )
+
+            # 5. Aggregate Target Values (Clipped Double Q + Expectation)
+            # Reshape back to separate Batch and Samples: [B * N, 1] -> [B, N, 1]
+            target_q1 = target_q1.reshape(self.batch_size, N_TARGET_SAMPLES, -1).mean(dim=1, keepdim=True)
+            target_q2 = target_q2.reshape(self.batch_size, N_TARGET_SAMPLES, -1).mean(dim=1, keepdim=True)
+            target_q = torch.min(target_q1, target_q2)
+
+            # Bellman
+            y = rewards + self.gamma * (1 - dones) * target_q
+        
+
+        # obs: [B, D], actions: [B, H*A] (already flat from buffer)
+        q1, q2 = self.model.get_q(obs, action)
+        q1 = q1.unsqueeze(1)
+        q2 = q2.unsqueeze(1)
+
+        q1_loss = F.mse_loss(q1, y)
+        q2_loss = F.mse_loss(q2, y)
+        q_loss = q1_loss + q2_loss
+
+        self.critic_optimizer.zero_grad()
+        q_loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.model.critic.parameters(), max_norm=10.0)
+        self.critic_optimizer.step()
+            
 
         # ==========================
         # B. Actor Update
         # ==========================
-
-        # YK: G*mini bu filtreyi israrla tutmami istiyor, bakilacak buna
-        # Filter for k > 0. The actor cannot act on k=0 (Environment step).
-        valid_mask = (k > 0).squeeze()
-        if valid_mask.sum() == 0:
-            return {"skipped": True}
-
-        # Apply mask directly
-        k = k[valid_mask]
-        obs = obs[valid_mask]
-        noisy_action = noisy_action[valid_mask]
         
         N_ACTOR_SAMPLES = 32
 
         cond = {"state": obs} # shape [B, D_obs]
-        mu, logvar = self.model(cond, return_chain = True)
-        with torch.no_grad():
-            mu_target, logvar_target = self.model.target_actor(cond, return_chain = True)
-
-        # TODO: chainleri handlelamiyorum bundan sonra, bu satirdan sonra outputlarin kullanisina bak
-
-        # Expand Parameters [B, D] -> [B, N, D]
-        mu = mu.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-        std_curr = torch.exp(0.5 * logvar).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-        
-        mu_targ = mu_target.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-        std_targ = torch.exp(0.5 * logvar_target).unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1)
-
-        # Create Distributions
-        policy_dist = torch.distributions.Normal(mu, std_curr)
-        target_dist = torch.distributions.Normal(mu_targ, std_targ)
-
-        # 2. Sample Actions (YK: r of rsample = Reparameterization Trick)
-        # We sample from the CURRENT policy, actions_sampled shape: [B, N, D]
-        actions_sampled = policy_dist.rsample()
-        # YK: Burada G*mini ben senin require_grad/detach mantigini yapmaya
-        # calisinda computationally inefficient falan filan dedi, oyle
-        # olunca detach ustune require_grad formatinda degistirdim (asagida bu)
+        trajectory, chain = self.model(cond, return_chain = True, network=self.model.actor)
+        obs_expanded = obs.repeat_interleave(N_ACTOR_SAMPLES, dim=0)
         
         # Expand : [B, D] -> [B, N, D] -> [B*N, D]
         obs_exp = obs.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1).reshape(-1, obs.shape[1])
-        noisy_action_exp = noisy_action.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1).reshape(-1, noisy_action.shape[1])
         k_exp = k.unsqueeze(1).expand(-1, N_ACTOR_SAMPLES, -1).reshape(-1, 1)
         
         # 3. Calculate Q-Gradient (Drift)
@@ -321,9 +358,7 @@ class TrainWPODiffusionAgent(TrainWPOAgent):
             noisy_action_exp, 
             flat_denoised_for_Q, 
             k_exp
-        ) # YK: Senin get_q da kullanilabilir belki, ama orada da herhalukarda 
-        # Q nun yapisi degisecek sanki
-        # Todo: Ben orda get_q yazmamın nedeni DPPO'nun Q'sunun dictionary şeklinde {"state": ...} istemesi, o ara dictionary kullanma kısmını kaldırıp direkt state input vermek için yapmıştım, aynı işe yarayan bi get_q yazarız buna da
+        )
         
         # Compute Gradients: dQ / d_action
         q_sum = q_values.sum()
