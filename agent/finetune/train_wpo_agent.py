@@ -91,7 +91,7 @@ class TrainWPOAgent(TrainAgent):
         self.replay_buffer = ReplayBuffer(
             self.obs_dim * self.n_cond_step,
             self.action_dim,
-            cfg.train.buffer_size,
+            cfg.train.replay_buffer_size,
             self.device
         )
 

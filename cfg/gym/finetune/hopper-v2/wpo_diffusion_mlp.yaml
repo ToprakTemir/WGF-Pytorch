@@ -1,3 +1,8 @@
+# export DPPO_LOG_DIR="/media/birkan/BirkanSG_HDD1/yusuf_kagan/WDPO/logs"
+# export DPPO_DATA_DIR="/media/birkan/BirkanSG_HDD1/yusuf_kagan/WDPO/data"
+# export DPPO_WANDB_ENTITY="yusuf-cicekdag-bogazicibilgisayar"
+# export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/nvidia
+# python script/run.py --config-name=wpo_diffusion_mlp     --config-dir=cfg/gym/finetune/hopper-v2
 defaults:
   - _self_
 hydra:
@@ -80,8 +85,8 @@ train:
 
 model:
   _target_: model.diffusion.diffusion_wpo.WPODiffusion 
-  _recursive_: False 
-
+  #_recursive_: False 
+  
   device: ${device}
   action_dim: ${action_dim}
   horizon_steps: ${horizon_steps}

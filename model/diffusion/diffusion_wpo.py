@@ -20,6 +20,7 @@ import hydra
 log = logging.getLogger(__name__)
 import torch.nn.functional as F
 import torch.nn as nn
+from omegaconf import DictConfig
 
 from model.diffusion.diffusion_vpg import VPGDiffusion
 from model.diffusion.sampling import make_timesteps, extract
@@ -28,74 +29,46 @@ from torch.distributions import Normal, Independent, kl_divergence
 class WPODiffusion(VPGDiffusion):
     def __init__(
         self,
-        actor,
-        critic,
-        horizon_steps,
-        device,
-        action_dim,
-        ft_denoising_steps,
+        actor=None,
+        critic=None,
+        ft_denoising_steps=None,
+        horizon_steps=None,
+        action_dim=None,
+        device=None,
         init_log_alpha_mean=0.0, # wpo hyperparameter
         init_log_alpha_std=0.0,  # wpo hyperparameter
         per_dim_constraining=True, # wpo hyperparameter
 
         # Rest is diffusion hyperparameters
-        ft_denoising_steps_d=0,
-        ft_denoising_steps_t=0,
-        network_path=None,
-        min_sampling_denoising_std=0.1,
-        min_logprob_denoising_std=0.1,
-        eta=None,
-        learn_eta=False,
+        #ft_denoising_steps_d=0,
+        #ft_denoising_steps_t=0,
+        #network_path=None,
+        #min_sampling_denoising_std=0.1,
+        #min_logprob_denoising_std=0.1,
+        #eta=None,
+        #learn_eta=False,
         **kwargs,
     ):
+        if isinstance(actor, (dict, DictConfig)):
+            actor = hydra.utils.instantiate(actor)
+
+        # Instantiate critic
+        if isinstance(critic, (dict, DictConfig)):
+            critic = hydra.utils.instantiate(critic).to(device)
+        
         super().__init__(
-            network=actor,
-            network_path=network_path,
+            horizon_steps=horizon_steps,
+            action_dim=action_dim,
+            device=device,
+            actor=actor,
+            critic=critic,
+            ft_denoising_steps=ft_denoising_steps,
             **kwargs,
         )
-        #######################
-        # Diffusion-related initializations (these are not in Toprak)
-        # These are mostly diffusion fine-tuning-related, coming from diffusion_vpg.py
-        #######################
-        assert ft_denoising_steps <= self.denoising_steps
-        assert ft_denoising_steps <= self.ddim_steps if self.use_ddim else True
-        assert not (learn_eta and not self.use_ddim), "Cannot learn eta with DDPM."
-
-        # Number of denoising steps to use with fine-tuned model. Thus denoising_step - ft_denoising_steps is the number of denoising steps to use with original model.
-        self.ft_denoising_steps = ft_denoising_steps
-        self.ft_denoising_steps_d = ft_denoising_steps_d  # annealing step size
-        self.ft_denoising_steps_t = ft_denoising_steps_t  # annealing interval
-        self.ft_denoising_steps_cnt = 0
-
-        # Minimum std used in denoising process when sampling action - helps exploration
-        self.min_sampling_denoising_std = min_sampling_denoising_std
-
-        # Minimum std used in calculating denoising logprobs - for stability
-        self.min_logprob_denoising_std = min_logprob_denoising_std
-
-        # Learnable eta
-        self.learn_eta = learn_eta
-        if eta is not None:
-            self.eta = eta.to(self.device)
-            if not learn_eta:
-                for param in self.eta.parameters():
-                    param.requires_grad = False
-                logging.info("Turned off gradients for eta")
 
         #######################
         # WPO-related initializations (mostly coming from Toprak)
         #######################
-
-        #self.horizon_steps = horizon_steps
-        self.action_dim = action_dim
-        self.actor = self.network
-        
-        #self.critic = critic.to(device)
-        self.critic = hydra.utils.instantiate( # TODO: bu neden böyle, action_steps neden 1?
-            critic,
-            action_dim=action_dim,
-            action_steps=1
-        ).to(device)
 
         # 3. Target Networks
         # TO-DO: !! Check the parameter closing parts !!
@@ -115,7 +88,7 @@ class WPODiffusion(VPGDiffusion):
         #self.log_alpha_std  = nn.Parameter(torch.full(shape, init_log_alpha_std))
 
         # Toprak's version (copy pasted)
-        shape = (action_dim,) if per_dim_constraining else (1,)
+        shape = (self.horizon_steps * self.action_dim,) if per_dim_constraining else (1,)
         self.log_alpha_mean = nn.Parameter(torch.full(shape, init_log_alpha_mean, device=device))
         self.log_alpha_std = nn.Parameter(torch.full(shape, init_log_alpha_std, device=device))
 
