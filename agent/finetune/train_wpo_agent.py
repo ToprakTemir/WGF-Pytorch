@@ -91,7 +91,7 @@ class TrainWPOAgent(TrainAgent):
         self.replay_buffer = ReplayBuffer(
             self.obs_dim * self.n_cond_step,
             self.action_dim,
-            cfg.train.replay_buffer_size,
+            cfg.train.buffer_size,
             self.device
         )
 
@@ -168,12 +168,11 @@ class TrainWPOAgent(TrainAgent):
                 for u in range(n_updates):
                     stats = self._update()
 
-                    # Hard Target Update
-                    # if (self.total_env_steps - self.n_steps + u) % self.target_update_period == 0:
-                    #     self.model.hard_update_targets()
-
-                    # Soft Target Update
-                    self.model.soft_update_targets(tau=self.tau)
+                    if not self.soft_target_update: # Hard Target Update
+                        if (self.total_env_steps - self.n_steps + u) % self.target_update_period == 0:
+                            self.model.hard_update_targets()
+                    else: # Soft Target Update every step
+                        self.model.soft_update_targets(tau=self.tau)
 
                     # Aggregate stats
                     if u == 0:

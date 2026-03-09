@@ -75,16 +75,23 @@ class TrainSACAgent(TrainAgent):
         reward_buffer = deque(maxlen=self.buffer_size)
         terminated_buffer = deque(maxlen=self.buffer_size)
 
+        # --- FIX START: Persistent Reward Trackers ---
+        # These track rewards across loop iterations to handle n_steps=1 correctly
+        running_episode_reward = np.zeros(self.n_envs)
+        train_episode_rewards = deque(maxlen=100)
+        # --- FIX END ---
+
         # Start training loop
         timer = Timer()
         run_results = []
         cnt_train_step = 0
         done_venv = np.zeros((1, self.n_envs))
+
         while self.itr < self.n_train_itr:
             if self.itr % 1000 == 0:
                 print(f"Finished training iteration {self.itr} of {self.n_train_itr}")
 
-            # Prepare video paths for each envs --- only applies for the first set of episodes if allowing reset within iteration and each iteration has multiple episodes from one env
+            # Prepare video paths for each envs
             options_venv = [{} for _ in range(self.n_envs)]
             if self.itr % self.render_freq == 0 and self.render_video:
                 for env_ind in range(self.n_render):
@@ -103,15 +110,20 @@ class TrainSACAgent(TrainAgent):
             )  # large number for eval mode
             self.model.eval() if eval_mode else self.model.train()
 
-            # Reset env before iteration starts (1) if specified, (2) at eval mode, or (3) at the beginning
-            firsts_trajs = np.zeros((self.n_steps + 1, self.n_envs))
+            # --- FIX START: Use local 'n_steps' for array initialization ---
+            # Reset env before iteration starts
+            firsts_trajs = np.zeros((n_steps + 1, self.n_envs))
             if self.reset_at_iteration or eval_mode or self.itr == 0:
                 prev_obs_venv = self.reset_env_all(options_venv=options_venv)
                 firsts_trajs[0] = 1
+                if not eval_mode:
+                    running_episode_reward[:] = 0 # Reset persistent tracker on hard reset
             else:
                 # if done at the end of last iteration, the envs are just reset
                 firsts_trajs[0] = done_venv
-            reward_trajs = np.zeros((self.n_steps, self.n_envs))
+
+            reward_trajs = np.zeros((n_steps, self.n_envs))
+            # --- FIX END ---
 
             # Collect a set of trajectories from env
             cnt_episode = 0
@@ -145,8 +157,15 @@ class TrainSACAgent(TrainAgent):
                 reward_trajs[step] = reward_venv
                 firsts_trajs[step + 1] = done_venv
 
-                # add to buffer in train mode
+                # --- FIX START: Accumulate Training Rewards ---
                 if not eval_mode:
+                    running_episode_reward += reward_venv
+                    for i in range(self.n_envs):
+                        if done_venv[i]:
+                            train_episode_rewards.append(running_episode_reward[i])
+                            running_episode_reward[i] = 0
+
+                    # Add to buffer
                     for i in range(self.n_envs):
                         obs_buffer.append(prev_obs_venv["state"][i])
                         if "final_obs" in info_venv[i]:  # truncated
@@ -158,6 +177,7 @@ class TrainSACAgent(TrainAgent):
                         (reward_venv * self.scale_reward_factor).tolist()
                     )
                     terminated_buffer.extend(terminated_venv.tolist())
+                # --- FIX END ---
 
                 # update for next step
                 prev_obs_venv = obs_venv
@@ -170,41 +190,53 @@ class TrainSACAgent(TrainAgent):
                 if eval_mode and cnt_episode >= self.n_eval_episode:
                     break
 
-            # Summarize episode reward --- this needs to be handled differently depending on whether the environment is reset after each iteration. Only count episodes that finish within the iteration.
-            episodes_start_end = []
-            for env_ind in range(self.n_envs):
-                env_steps = np.where(firsts_trajs[:, env_ind] == 1)[0]
-                for i in range(len(env_steps) - 1):
-                    start = env_steps[i]
-                    end = env_steps[i + 1]
-                    if end - start > 1:
-                        episodes_start_end.append((env_ind, start, end - 1))
-            if len(episodes_start_end) > 0:
-                reward_trajs_split = [
-                    reward_trajs[start : end + 1, env_ind]
-                    for env_ind, start, end in episodes_start_end
-                ]
-                num_episode_finished = len(reward_trajs_split)
-                episode_reward = np.array(
-                    [np.sum(reward_traj) for reward_traj in reward_trajs_split]
-                )
-                episode_best_reward = np.array(
-                    [
-                        np.max(reward_traj) / self.act_steps
-                        for reward_traj in reward_trajs_split
+            # Summarize episode reward
+            if eval_mode:
+                # Keep original complex logic for Eval Mode
+                episodes_start_end = []
+                for env_ind in range(self.n_envs):
+                    env_steps = np.where(firsts_trajs[:, env_ind] == 1)[0]
+                    for i in range(len(env_steps) - 1):
+                        start = env_steps[i]
+                        end = env_steps[i + 1]
+                        if end - start > 1:
+                            episodes_start_end.append((env_ind, start, end - 1))
+
+                if len(episodes_start_end) > 0:
+                    reward_trajs_split = [
+                        reward_trajs[start : end + 1, env_ind]
+                        for env_ind, start, end in episodes_start_end
                     ]
-                )
-                avg_episode_reward = np.mean(episode_reward)
-                avg_best_reward = np.mean(episode_best_reward)
-                success_rate = np.mean(
-                    episode_best_reward >= self.best_reward_threshold_for_success
-                )
+                    num_episode_finished = len(reward_trajs_split)
+                    episode_reward = np.array(
+                        [np.sum(reward_traj) for reward_traj in reward_trajs_split]
+                    )
+                    episode_best_reward = np.array(
+                        [
+                            np.max(reward_traj) / self.act_steps
+                            for reward_traj in reward_trajs_split
+                        ]
+                    )
+                    avg_episode_reward = np.mean(episode_reward)
+                    avg_best_reward = np.mean(episode_best_reward)
+                    success_rate = np.mean(
+                        episode_best_reward >= self.best_reward_threshold_for_success
+                    )
+                else:
+                    episode_reward = np.array([])
+                    num_episode_finished = 0
+                    avg_episode_reward = 0
+                    avg_best_reward = 0
+                    success_rate = 0
             else:
-                episode_reward = np.array([])
-                num_episode_finished = 0
-                avg_episode_reward = 0
-                avg_best_reward = 0
-                success_rate = 0
+                # --- FIX START: Use Persistent Deque for Training Stats ---
+                if len(train_episode_rewards) > 0:
+                    avg_episode_reward = np.mean(train_episode_rewards)
+                    num_episode_finished = len(train_episode_rewards)
+                else:
+                    avg_episode_reward = 0.0
+                    num_episode_finished = 0
+                # --- FIX END ---
 
             # Update models
             if (

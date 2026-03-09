@@ -8,9 +8,9 @@ import seaborn as sns
 # ===========================
 # 1. EXPERIMENT CONFIGURATION
 # ===========================
-CONFIG_DIR = "cfg/gym/scratch/halfcheetah-v2"
-CONFIG_NAMES = ["wpo_mlp", "sac"]
-SEEDS = [43, 44]  # The 3 seeds you want to run
+CONFIG_DIR = "cfg/gym/scratch/walker2d-v2"
+CONFIG_NAMES = ["wpo_mlp"]
+SEEDS = [42]  # The 3 seeds you want to run
 WANDB_PROJECT = "halfcheetah-experiments"  # Your WandB project name
 WANDB_ENTITY = "topraktemir"  # Your WandB username/entity
 GROUP_NAME = "topraktemir_team"  # A unique tag to group these runs together

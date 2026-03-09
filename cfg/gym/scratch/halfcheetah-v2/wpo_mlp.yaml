@@ -54,6 +54,7 @@ train:
   dual_loss_scale: 1.0
   per_dim_constraining: True
   target_update_period: 1000
+  soft_target_update: True
   tau: 0.005
 
   # Optimization
