@@ -65,6 +65,8 @@ class TrainWPOAgent(TrainAgent):
         self.warmup_steps = cfg.train.warmup_steps
         self.tau = cfg.train.tau
 
+        self.soft_target_update = cfg.train.soft_target_update
+
         self.epsilon_mean = cfg.train.epsilon_mean
         self.epsilon_std = cfg.train.epsilon_std
         self.policy_loss_scale = cfg.train.policy_loss_scale
