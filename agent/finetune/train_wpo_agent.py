@@ -240,7 +240,11 @@ class TrainWPOAgent(TrainAgent):
             flat_actions = next_actions_sampled.reshape(-1, self.action_dim)
 
             # Target Critic expects (cond, action)
-            target_q1, target_q2 = self.model.get_q(next_obs_expanded, flat_actions, target=True)
+            try: # and except will be for unpack error
+                target_q1, target_q2 = self.model.get_q(next_obs_expanded, flat_actions, target=True)
+            except ValueError:
+                target_q1 = self.model.get_q(next_obs_expanded, flat_actions, target=True)
+                target_q2 = target_q1 # If single critic, duplicate for min calculation
 
             # Reshape back [B, N] and mean
             target_q1 = target_q1.reshape(self.batch_size, N_TARGET_SAMPLES).mean(dim=1, keepdim=True)
@@ -251,7 +255,12 @@ class TrainWPOAgent(TrainAgent):
 
         # Update Critic
         # q1 shape [256], y shape [256, 1] -> Unsqueeze q
-        q1, q2 = self.model.get_q(obs, actions)
+        try:
+            q1, q2 = self.model.get_q(obs, actions)
+        except ValueError:
+            q1 = self.model.get_q(obs, actions)
+            q2 = q1
+
         q1 = q1.unsqueeze(1)
         q2 = q2.unsqueeze(1)
 
@@ -282,7 +291,10 @@ class TrainWPOAgent(TrainAgent):
         flat_sampled_actions = actions_sampled.reshape(-1, self.action_dim)
 
         # Use UPDATED critic
-        q1, q2 = self.model.get_q(obs_expanded, flat_sampled_actions)
+        try:
+            q1, _ = self.model.get_q(obs_expanded, flat_sampled_actions)
+        except ValueError:
+            q1 = self.model.get_q(obs_expanded, flat_sampled_actions)
         Q = q1.sum() # Use Q1's gradients for flow calculation, whichever Q is not important
         # normalize Q with respect to the number of samples to keep scale consistent
         Q = Q / N_ACTOR_SAMPLES
