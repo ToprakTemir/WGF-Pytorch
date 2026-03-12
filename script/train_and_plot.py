@@ -10,9 +10,9 @@ import seaborn as sns
 # ===========================
 CONFIG_DIR = "cfg/gym/scratch/hopper-v2"
 CONFIG_NAMES = ["wpo_mlp"]
-SEEDS = [42]  # The seeds you want to run
-log_alphas = [-10, -6, -4, -2, -1, 0]  # Different alpha values to sweep over
-WANDB_PROJECT = "baseline-wpo-search-for-non-crashing-alpha"  # Your WandB project name
+SEEDS = [43, 44, 45]  # The 3 seeds you want to run
+log_alphas = [-10, -8, -6, -4, -2, -1, 0]  # Different alpha values to sweep over
+WANDB_PROJECT = "hopper-new-experiment"  # Your WandB project name
 WANDB_ENTITY = "topraktemir"  # Your WandB username/entity
 GROUP_NAME = "topraktemir_team"  # A unique tag to group these runs together
 
@@ -31,25 +31,20 @@ def run_experiments():
         for seed in SEEDS:
             print(f"--> Running Config: {config} | Seed: {seed}")
 
-            for log_alpha in log_alphas:
-                print(f"    - Sweeping log_alpha: {log_alpha}")
+            # We use Hydra's command line override syntax to set the seed.
+            # This is safer and cleaner than editing the YAML file on disk.
+            cmd = [
+                "python", "script/run.py",
+                f"--config-name={config}",
+                f"--config-dir={CONFIG_DIR}",
+                f"++seed={seed}",  # Overriding seed
+            ]
 
-                # We use Hydra's command line override syntax to set the seed.
-                # This is safer and cleaner than editing the YAML file on disk.
-                cmd = [
-                    "python", "script/run.py",
-                    f"--config-name={config}",
-                    f"--config-dir={CONFIG_DIR}",
-                    f"++seed={seed}",  # Overriding seed
-                    f"++init_log_alpha_mean={log_alpha}",
-                    f"++init_log_alpha_std={log_alpha}",
-                ]
-
-                try:
-                    # check=True will raise an error if the script fails
-                    subprocess.run(cmd, check=True)
-                except subprocess.CalledProcessError as e:
-                    print(f"!! Error running {config} with seed {seed}: {e}")
+            try:
+                # check=True will raise an error if the script fails
+                subprocess.run(cmd, check=True)
+            except subprocess.CalledProcessError as e:
+                print(f"!! Error running {config} with seed {seed}: {e}")
 
 
 # ===========================

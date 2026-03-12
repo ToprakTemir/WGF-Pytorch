@@ -1,0 +1,52 @@
+defaults:
+  - _self_
+
+# Added this so you can easily swap baselines from the command line
+group_name: topraktemir_team
+
+name: ${env_name}_${algorithm}_baseline
+logdir: ${oc.env:DPPO_LOG_DIR, logs}/gym-baselines/${name}/${now:%Y-%m-%d}_${now:%H-%M-%S}_${seed}
+normalization_path: ${oc.env:DPPO_DATA_DIR, data}/gym/${env_name}/normalization.npz
+
+seed: 42
+device: cuda:0
+env_name: hopper-medium-v2
+obs_dim: 11
+action_dim: 3
+cond_steps: 1
+horizon_steps: 1
+act_steps: 1
+
+env:
+  n_envs: 10
+  name: ${env_name}
+  max_episode_steps: 1000
+  reset_at_iteration: False
+  save_video: False
+  best_reward_threshold_for_success: 3
+  wrappers:
+    mujoco_locomotion_lowdim:
+      normalization_path: ${normalization_path}
+    multi_step:
+      n_obs_steps: ${cond_steps}
+      n_action_steps: ${act_steps}
+      max_episode_steps: ${env.max_episode_steps}
+      reset_within_step: True
+
+wandb:
+  entity: ${oc.env:DPPO_WANDB_ENTITY, topraktemir}
+  project: gym-${env_name}-baselines
+  run: ${now:%H-%M-%S}_${name}
+
+train:
+  # We only keep what is necessary to calculate total timesteps and eval frequency
+  n_train_itr: 1000
+  n_steps: 1000
+  val_freq: 10
+
+# We keep the network architecture so SB3 uses the same size nets as your WPO
+model:
+  actor:
+    mlp_dims: [512, 512, 512]
+  critic:
+    mlp_dims: [256, 256, 256]

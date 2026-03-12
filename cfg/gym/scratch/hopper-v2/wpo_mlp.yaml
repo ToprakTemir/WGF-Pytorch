@@ -40,7 +40,7 @@ wandb:
   run: ${now:%H-%M-%S}_${name}
 
 train:
-  n_train_itr: 301
+  n_train_itr: 1000
   n_steps: 1000 # Steps per iteration per env
   gamma: 0.99
 
@@ -54,7 +54,8 @@ train:
   dual_loss_scale: 1.0
   per_dim_constraining: True
   target_update_period: 1000
-  soft_target_update: True
+
+  soft_target_update: False
   tau: 0.005
 
   # Optimization
@@ -92,8 +93,8 @@ model:
     _target_: model.common.critic.CriticObsAct
     cond_dim: ${eval:'${obs_dim} * ${cond_steps}'}
     mlp_dims: [256, 256, 256]
-    double_q: True
-    use_layernorm: True
+    double_q: False
+    use_layernorm: False
 
   horizon_steps: ${horizon_steps}
   device: ${device}

@@ -40,12 +40,12 @@ wandb:
   run: ${now:%H-%M-%S}_${name}
 
 train:
-  n_train_itr: 10_000 # it was 1000 with 1000 steps per iteration,
-  n_steps: 100 # Steps per iteration per env
+  n_train_itr: 1000
+  n_steps: 2000 # Steps per iteration per env
   gamma: 0.99
 
   # WPO Specifics
-  3epsilon_mean: 0.008
+  epsilon_mean: 0.008
   epsilon_std: 0.001
   init_log_alpha_mean: -2.0
   init_log_alpha_std: -2.0
