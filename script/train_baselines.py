@@ -15,7 +15,8 @@ from env.gym_utils import make_async
 class SB3CustomVecEnvAdapter(VecEnv):
     """
     Bridges your custom make_async vector environment with Stable Baselines3.
-    It flattens multi-step observations and actions, and translates tuples.
+    It flattens multi-step observations and actions, sanitizes info dicts,
+    and translates Gymnasium 5-tuples.
     """
 
     def __init__(self, venv, n_envs, flat_obs_dim, action_dim, act_steps):
@@ -23,12 +24,10 @@ class SB3CustomVecEnvAdapter(VecEnv):
         self.action_dim = action_dim
         self.act_steps = act_steps
 
-        # 1. Force SB3 to see a flat 1D Box observation space
         obs_space = gym.spaces.Box(
             low=-np.inf, high=np.inf, shape=(flat_obs_dim,), dtype=np.float32
         )
 
-        # 2. Force SB3 to see a flat 1D Box action space
         flat_action_dim = action_dim * act_steps
         action_space = gym.spaces.Box(
             low=-1.0, high=1.0, shape=(flat_action_dim,), dtype=np.float32
@@ -43,25 +42,73 @@ class SB3CustomVecEnvAdapter(VecEnv):
         return self._extract_and_flatten(obs)
 
     def step_async(self, actions):
-        # SB3 sends actions of shape [n_envs, flat_action_dim] (e.g., [10, 3])
-        # Your venv expects [n_envs, act_steps, action_dim] (e.g., [10, 1, 3])
         self.actions = actions.reshape(self.num_envs, self.act_steps, self.action_dim)
 
     def step_wait(self):
         step_returns = self.venv.step(self.actions)
 
+        # 1. Unpack and handle 5-tuple vs 4-tuple
         if len(step_returns) == 5:
             obs, rewards, terminated, truncated, infos = step_returns
-            dones = terminated | truncated
+            # Ensure flat 1D arrays (num_envs,)
+            dones = (terminated | truncated).flatten()
+            truncated = truncated.flatten()
+
+            info_list = self._sanitize_infos(infos, truncated)
         else:
             obs, rewards, dones, infos = step_returns
+            dones = dones.flatten()
 
-        if isinstance(infos, dict):
-            info_list = [{k: v[i] for k, v in infos.items()} for i in range(self.num_envs)]
-        else:
-            info_list = infos
+            info_list = self._sanitize_infos(infos, None)
+
+        # Ensure rewards are flat 1D arrays (num_envs,) to prevent broadcasting errors
+        rewards = rewards.flatten()
 
         return self._extract_and_flatten(obs), rewards, dones, info_list
+
+    def _sanitize_infos(self, infos, truncated_array):
+        """
+        Forces arrays of shape (1,) into pure scalars and explicitly
+        handles the TimeLimit.truncated key for SB3 bootstrapping.
+        """
+        info_list = []
+
+        # Handle dict of arrays
+        if isinstance(infos, dict):
+            for i in range(self.num_envs):
+                env_info = {}
+                for k, v in infos.items():
+                    val = v[i]
+                    # Flatten 1D arrays/lists to pure python scalars
+                    if isinstance(val, np.ndarray) and val.size == 1:
+                        val = val.item()
+                    elif isinstance(val, list) and len(val) == 1:
+                        val = val[0]
+                    env_info[k] = val
+
+                # Explicitly inject the truncation flag for SB3
+                if truncated_array is not None:
+                    env_info["TimeLimit.truncated"] = bool(truncated_array[i])
+                elif "TimeLimit.truncated" in env_info:
+                    env_info["TimeLimit.truncated"] = bool(env_info["TimeLimit.truncated"])
+
+                info_list.append(env_info)
+
+        # Handle list of dicts
+        else:
+            for i in range(self.num_envs):
+                env_info = infos[i].copy()
+                # Ensure existing truncation keys are pure booleans
+                if "TimeLimit.truncated" in env_info:
+                    env_info["TimeLimit.truncated"] = bool(np.asarray(env_info["TimeLimit.truncated"]).item())
+
+                # Explicitly inject the truncation flag for SB3 if 5-tuple was used
+                if truncated_array is not None:
+                    env_info["TimeLimit.truncated"] = bool(truncated_array[i])
+
+                info_list.append(env_info)
+
+        return info_list
 
     def _extract_and_flatten(self, obs):
         if isinstance(obs, list):
